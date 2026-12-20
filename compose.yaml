@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: telegram
+      POSTGRES_USER: telegram
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U telegram -d telegram"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  bot:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: database
+      SERVER_FORWARD_HEADERS_STRATEGY: ${SERVER_FORWARD_HEADERS_STRATEGY:-none}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/telegram
+      SPRING_DATASOURCE_USERNAME: telegram
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      BOT_ENCRYPTION_KEY: ${BOT_ENCRYPTION_KEY:?Set BOT_ENCRYPTION_KEY in .env}
+      BOT_REGISTRATION_KEYS: ${BOT_REGISTRATION_KEYS:-}
+      BOT_REGISTRATION_URL: ${BOT_REGISTRATION_URL:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_BOT_OWNER_ID: ${TELEGRAM_BOT_OWNER_ID:-}
+      TELEGRAM_BOT_MODE: ${TELEGRAM_BOT_MODE:-POLLING}
+      TELEGRAM_POLLING_LIMIT: "100"
+      TELEGRAM_WEBHOOK_URL: ${TELEGRAM_WEBHOOK_URL:-}
+      TELEGRAM_WEBHOOK_SECRET_TOKEN: ${TELEGRAM_WEBHOOK_SECRET_TOKEN:-}
+    ports:
+      - "${BOT_BIND_ADDRESS:-127.0.0.1}:8080:8080"
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

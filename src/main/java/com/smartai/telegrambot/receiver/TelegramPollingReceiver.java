@@ -3,64 +3,106 @@ package com.smartai.telegrambot.receiver;
 import com.smartai.telegrambot.config.TelegramProperties;
 import com.smartai.telegrambot.dispatcher.TelegramUpdateDispatcher;
 import com.smartai.telegrambot.exception.TelegramApiException;
+import com.smartai.telegrambot.service.BotContext;
 import com.smartai.telegrambot.service.TelegramApiService;
-import jakarta.annotation.PreDestroy;
-import java.util.concurrent.atomic.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.scheduling.annotation.Scheduled;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(name = "telegram.bot.mode", havingValue = "POLLING", matchIfMissing = true)
 public class TelegramPollingReceiver {
+    private static final Logger log = LoggerFactory.getLogger(TelegramPollingReceiver.class);
     private final TelegramApiService api;
-    private final TelegramProperties props;
     private final TelegramUpdateDispatcher dispatcher;
-    private final AtomicBoolean polling = new AtomicBoolean();
-    private final AtomicBoolean stopping = new AtomicBoolean();
-    private final AtomicLong offset = new AtomicLong();
-    private int failures;
-    private long retryAt;
+    private final TelegramProperties.Polling polling;
+    private final Map<Long, Long> offsets = new ConcurrentHashMap<>();
 
     public TelegramPollingReceiver(
-            TelegramApiService a, TelegramProperties p, TelegramUpdateDispatcher d) {
-        api = a;
-        props = p;
-        dispatcher = d;
+            TelegramApiService api, TelegramUpdateDispatcher dispatcher, TelegramProperties props) {
+        this.api = api;
+        this.dispatcher = dispatcher;
+        polling = props.getPolling();
     }
 
-    @Scheduled(fixedDelayString = "${telegram.bot.polling.fixed-delay:1000}")
-    public void poll() {
-        if (stopping.get()
-                || System.currentTimeMillis() < retryAt
-                || !polling.compareAndSet(false, true)) return;
+    public void poll(BotContext bot, BooleanSupplier running) {
+        int failures = 0;
+        long id = bot.telegramBotId();
         try {
-            var updates =
-                    api.getUpdates(
-                            offset.get(),
-                            props.getPolling().getTimeout(),
-                            props.getPolling().getLimit());
-            for (var u : updates) {
-                if (stopping.get()) break;
-                dispatcher.dispatch(u);
-                if (u.updateId() != null) offset.accumulateAndGet(u.updateId() + 1, Math::max);
+            while (running.getAsBoolean()) {
+                long delay = polling.getFixedDelay();
+                String phase = "fetch";
+                long start = System.nanoTime();
+                try {
+                    var updates =
+                            api.getUpdates(
+                                    bot,
+                                    offsets.getOrDefault(id, 0L),
+                                    polling.getTimeout(),
+                                    Math.min(100, polling.getLimit()));
+                    phase = "dispatch";
+                    for (var update : updates) {
+                        if (!running.getAsBoolean()) return;
+                        dispatcher.dispatch(bot, update);
+                        if (update.updateId() != null)
+                            offsets.merge(id, update.updateId() + 1, Math::max);
+                    }
+                    if (failures > 0)
+                        log.info("Telegram polling recovered for bot {}", bot.telegramBotId());
+                    failures = 0;
+                } catch (RuntimeException e) {
+                    if (!running.getAsBoolean()) return;
+                    if (phase.equals("fetch")) {
+                        failures++;
+                        if (failures >= 3
+                                || (e instanceof TelegramApiException apiFailure
+                                        && !apiFailure.transientFailure())) {
+                            log.error(
+                                    "Stopped polling bot={} failures={} status={} reason={}",
+                                    id,
+                                    failures,
+                                    e instanceof TelegramApiException error
+                                            ? error.getStatusCode()
+                                            : null,
+                                    e instanceof TelegramApiException error
+                                            ? error.getReason()
+                                            : e.getClass().getSimpleName());
+                            return;
+                        }
+                    }
+                    Integer retry =
+                            e instanceof TelegramApiException error ? error.getRetryAfter() : null;
+                    delay =
+                            Math.max(
+                                    delay,
+                                    retry == null
+                                            ? Math.min(60000L, 1000L << failures)
+                                            : retry * 1000L);
+                    if (e instanceof TelegramApiException error) {
+                        log.warn(
+                                "Telegram failure bot={} phase={} method={} status={} reason={} elapsedMs={} retryMs={}",
+                                id,
+                                phase,
+                                error.getOperation(),
+                                error.getStatusCode(),
+                                error.getReason(),
+                                (System.nanoTime() - start) / 1_000_000,
+                                delay);
+                    } else {
+                        log.warn(
+                                "Telegram failure bot={} phase={} error={} retryMs={}",
+                                id,
+                                phase,
+                                e.getClass().getSimpleName(),
+                                delay);
+                    }
+                }
+                if (running.getAsBoolean()) Thread.sleep(delay);
             }
-            failures = 0;
-            retryAt = 0;
-        } catch (TelegramApiException e) {
-            failures = Math.min(failures + 1, 8);
-            long delay =
-                    e.getRetryAfter() != null
-                            ? e.getRetryAfter() * 1000L
-                            : Math.min(60_000L, 1000L * (1L << failures));
-            retryAt = System.currentTimeMillis() + delay;
-        } finally {
-            polling.set(false);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-    }
-
-    @PreDestroy
-    public void stop() {
-        stopping.set(true);
     }
 }

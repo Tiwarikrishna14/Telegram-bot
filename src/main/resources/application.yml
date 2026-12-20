@@ -1,16 +1,42 @@
 spring:
   application:
     name: smart-ai-telegram-bot
+logging:
+  level:
+    org.springframework.web.client: INFO
+    org.springframework.http.client: INFO
 server:
   port: 8080
+  forward-headers-strategy: none
 telegram:
   bot:
-    token: ${TELEGRAM_BOT_TOKEN:9018045446:AAGu_KbluxZpAc2MKKFCPuEXkWPoNTMMeHI}
+    token: ${TELEGRAM_BOT_TOKEN:}
+    owner-id: ${TELEGRAM_BOT_OWNER_ID:}
     mode: ${TELEGRAM_BOT_MODE:WEBHOOK}
     polling:
       timeout: ${TELEGRAM_POLLING_TIMEOUT:30}
       fixed-delay: ${TELEGRAM_POLLING_FIXED_DELAY:10000}
       limit: ${TELEGRAM_POLLING_LIMIT:1000}
     webhook:
-      url: ${TELEGRAM_WEBHOOK_URL:https://redesigned-spoon-rwwgjwv74v5hp7j6-8080.app.github.dev/api/telegram/webhook}
-      secret-token: ${TELEGRAM_WEBHOOK_SECRET_TOKEN:rwwgjwv74v5hp7j7}
+      url: ${TELEGRAM_WEBHOOK_URL:}
+      secret-token: ${TELEGRAM_WEBHOOK_SECRET_TOKEN:}
+---
+spring:
+  config:
+    activate:
+      on-profile: "!database"
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+---
+spring:
+  config:
+    activate:
+      on-profile: database
+  datasource:
+    url: jdbc:postgresql://localhost:5432/telegram
+    username: telegram
+    password: ${POSTGRES_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate

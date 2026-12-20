@@ -1,19 +1,29 @@
 package com.smartai.telegrambot.config;
 
-import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.validation.annotation.Validated;
-
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Positive;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
 
 @Validated
 @ConfigurationProperties("telegram.bot")
 public class TelegramProperties {
     private String token;
+    @Positive private Long ownerId;
+
     private TelegramBotMode mode = TelegramBotMode.POLLING;
     @Valid private Polling polling = new Polling();
     @Valid private Webhook webhook = new Webhook();
+
+    public Long getOwnerId() {
+        return ownerId;
+    }
+
+    public void setOwnerId(Long ownerId) {
+        this.ownerId = ownerId;
+    }
 
     public String getToken() {
         return token;

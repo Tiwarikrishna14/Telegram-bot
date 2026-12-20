@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Modify bot</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:1.25rem;max-width:42rem;background:#f0f5fa;color:#17314a;font:1rem/1.5 system-ui}
+h1,h2,p{margin:.5rem 0}h2{font-size:1.15rem}section,details{background:white;padding:1.15rem;border-radius:1rem;margin:1rem 0;box-shadow:0 3px 12px #143d6410}
+input,textarea,select,button{display:block;width:100%;font:inherit;border-radius:.6rem;padding:.65rem;border:1px solid #aac2d4;margin:.4rem 0 .8rem}
+button{background:#0569ac;color:white;font-weight:600;cursor:pointer;border:0}button:disabled{opacity:.5}
+label,summary{font-weight:600}summary{cursor:pointer}input[type=checkbox]{display:inline;width:auto;margin-right:.5rem}
+#status{position:sticky;top:0;background:#e1effb;padding:.7rem;border-radius:.5rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+</style>
+<h1>Modify bot</h1>
+<section>
+<label>Owner registration key<input id="key" type="password" autocomplete="off"></label>
+<button id="load">Load settings</button>
+</section>
+<p id="status" role="status">Use the key for the account that owns this bot.</p>
+<main hidden>
+<h2 id="title"></h2>
+<section>
+<label>Setting<select id="field">
+<optgroup label="Telegram profile and commands">
+<option value="NAME">Display name</option>
+<option value="DESCRIPTION">Description</option>
+<option value="SHORT_DESCRIPTION">Short description</option>
+<option value="COMMANDS">Bot commands</option>
+</optgroup>
+<optgroup label="Platform preferences">
+<option value="WELCOME">Welcome message</option>
+<option value="LANGUAGE">Default language</option>
+<option value="KEYBOARD">Reply keyboard</option>
+<option value="ENABLE">Enable feature</option>
+<option value="DISABLE">Disable feature</option>
+<option value="SHOW_KEYBOARD">Show keyboard for feature</option>
+<option value="HIDE_KEYBOARD">Hide keyboard for feature</option>
+<option value="COPY_SELECTED">Copy selected enabled features</option>
+<option value="COPY_ALL">Replace with all enabled features</option>
+<option value="DEFAULTS">Reset features to defaults</option>
+</optgroup>
+<optgroup label="Telegram connection">
+<option value="MODE">Update mode</option>
+<option value="TOKEN">Rotate bot token</option>
+</optgroup>
+</select></label>
+<p id="hint"></p>
+<div id="controls"></div>
+<button id="save">Save change</button>
+</section>
+<details open><summary>Current saved configuration</summary><pre id="summary"></pre></details>
+</main>
+<script src="edit.js"></script>
+</html>

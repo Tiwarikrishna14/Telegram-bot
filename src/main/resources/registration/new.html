@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect a Telegram bot</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf4f7;font:16px/1.5 system-ui,sans-serif;color:#173549}
+main{margin:5vh auto;width:min(94%,460px);background:white;padding:clamp(20px,5vw,36px);border-radius:20px;box-shadow:0 14px 48px #11354a12}
+h1{font-size:1.65rem;line-height:1.15;margin:0}
+p{color:#425f72}
+label{display:block;font-weight:600;margin-top:18px}
+input,select,button{display:block;width:100%;font:inherit;padding:12px;border:1px solid #aec5d2;border-radius:9px;background:white;color:inherit;margin-top:5px}
+button{margin-top:24px;background:#00658b;color:white;border:none;font-weight:600;cursor:pointer}
+button:disabled{opacity:.6}
+a{color:#00658b;font-weight:600;display:block;margin-top:1em}
+#status{overflow-wrap:anywhere}
+</style>
+<script defer src="/api/bots/registrations/form.js"></script>
+</head>
+<body>
+<main>
+<h1>Connect your bot</h1>
+<form method="post" autocomplete="off">
+<p>Create your bot with @BotFather. Enter credentials here only after verifying the site address.</p>
+<label>Owner registration key<input type="password" required id="key" autocomplete="off"></label>
+<label>BotFather token<input type="password" required id="token" autocomplete="off"></label>
+<label>Update mode<select id="mode"><option value="LONG_POLLING">Long polling</option><option value="WEBHOOK">Webhook</option></select></label>
+<p id="source"></p>
+<button disabled>Register bot</button>
+</form>
+<noscript>Enable JavaScript to use this form.</noscript>
+<div id="status" role="status"></div>
+</main>
+</body>
+</html>

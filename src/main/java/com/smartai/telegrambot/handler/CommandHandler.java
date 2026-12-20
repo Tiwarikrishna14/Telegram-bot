@@ -1,13 +1,25 @@
 package com.smartai.telegrambot.handler;
 
-import com.smartai.telegrambot.constants.TelegramConstants;
-import com.smartai.telegrambot.dto.TelegramDtos.SendMessageRequest;
+import com.smartai.telegrambot.dto.TelegramDtos.*;
+import com.smartai.telegrambot.feature.BotFeature;
 import com.smartai.telegrambot.service.TelegramApiService;
 import com.smartai.telegrambot.service.TelegramKeyboardService;
+import java.util.List;
+import java.util.Set;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 @Component
-public class CommandHandler {
+@Order(2)
+public class CommandHandler implements BotFeature {
+    private static final Metadata HELP =
+            new Metadata(
+                    "help",
+                    "Help",
+                    "Explain how to use the menu",
+                    List.of(new BotCommand("help", "Help and support")),
+                    Set.of("Help"),
+                    true);
     private final TelegramApiService api;
     private final TelegramKeyboardService keyboard;
 
@@ -16,30 +28,16 @@ public class CommandHandler {
         this.keyboard = keyboard;
     }
 
-    public boolean handle(Long chatId, String text) {
-        if ("/start".equalsIgnoreCase(text) || "/menu".equalsIgnoreCase(text)) {
-            welcome(chatId);
-            return true;
-        }
-        if ("/help".equalsIgnoreCase(text)) {
-            api.sendMessage(
-                    new SendMessageRequest(
-                            chatId,
-                            "Use the menu to choose a service. AI features are coming soon.",
-                            keyboard.mainKeyboard()));
-            return true;
-        }
-        return text != null && text.startsWith("/") ? unknown(chatId) : false;
+    public Metadata metadata() {
+        return HELP;
     }
 
-    private boolean unknown(Long id) {
+    public void execute(Request request) {
         api.sendMessage(
-                new SendMessageRequest(id, "Unknown command. Try /menu.", keyboard.mainKeyboard()));
-        return true;
-    }
-
-    public void welcome(Long id) {
-        api.sendMessage(
-                new SendMessageRequest(id, TelegramConstants.WELCOME, keyboard.mainKeyboard()));
+                request.bot(),
+                new SendMessageRequest(
+                        request.message().chat().id(),
+                        "Choose an available action below. Use Back or Cancel to leave a conversation.",
+                        keyboard.replyKeyboard(request)));
     }
 }
