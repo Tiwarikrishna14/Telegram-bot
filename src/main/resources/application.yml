@@ -9,6 +9,18 @@ server:
   port: 8080
   forward-headers-strategy: none
 telegram:
+  group-search:
+    result-limit: ${GROUP_SEARCH_RESULT_LIMIT:10}
+    cache-ttl: ${GROUP_SEARCH_CACHE_TTL:15m}
+  tdlib:
+    enabled: ${TDLIB_ENABLED:true}
+    api-id: ${TDLIB_API_ID:}
+    api-hash: ${TDLIB_API_HASH:}
+    session-directory: ${TDLIB_SESSION_DIR:}
+    database-key-file: ${TDLIB_DATABASE_KEY_FILE:}
+    request-timeout: ${TDLIB_REQUEST_TIMEOUT:10s}
+    native-library: ${TDLIB_NATIVE_LIBRARY:}
+    interactive: ${TDLIB_INTERACTIVE:false}
   bot:
     token: ${TELEGRAM_BOT_TOKEN:}
     owner-id: ${TELEGRAM_BOT_OWNER_ID:}

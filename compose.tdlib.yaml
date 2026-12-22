@@ -1,0 +1,30 @@
+services:
+  bot:
+    environment:
+      TDLIB_ENABLED: "true"
+      TDLIB_API_ID: ${TDLIB_API_ID:?Set TDLIB_API_ID}
+      TDLIB_API_HASH: ${TDLIB_API_HASH:?Set TDLIB_API_HASH}
+      TDLIB_REQUEST_TIMEOUT: ${TDLIB_REQUEST_TIMEOUT:-10s}
+      GROUP_SEARCH_RESULT_LIMIT: ${GROUP_SEARCH_RESULT_LIMIT:-10}
+      GROUP_SEARCH_CACHE_TTL: ${GROUP_SEARCH_CACHE_TTL:-15m}
+      TDLIB_SESSION_DIR: /var/lib/tdlib
+      TDLIB_DATABASE_KEY_FILE: /run/secrets/tdlib-key
+      TDLIB_NATIVE_LIBRARY: /opt/tdlib/libtdjson.so
+    volumes:
+      - type: bind
+        source: ${TDLIB_SESSION_DIR:?Set TDLIB_SESSION_DIR}
+        target: /var/lib/tdlib
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TDLIB_DATABASE_KEY_FILE:?Set TDLIB_DATABASE_KEY_FILE}
+        target: /run/secrets/tdlib-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TDLIB_NATIVE_LIBRARY:?Set TDLIB_NATIVE_LIBRARY}
+        target: /opt/tdlib/libtdjson.so
+        read_only: true
+        bind:
+          create_host_path: false

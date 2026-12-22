@@ -5,24 +5,27 @@ import com.smartai.telegrambot.persistence.Bot;
 import com.smartai.telegrambot.persistence.BotFeatureRepository;
 import com.smartai.telegrambot.persistence.BotRepository;
 import com.smartai.telegrambot.persistence.BotType;
-import com.smartai.telegrambot.persistence.BotUserId;
 import com.smartai.telegrambot.persistence.Status;
 import com.smartai.telegrambot.service.BotContext;
-import com.smartai.telegrambot.service.ConversationService;
+import com.smartai.telegrambot.service.TypingIndicator;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.stereotype.Component;
 
 @Component
 public class FeatureRegistry {
+    private static final Logger log = LoggerFactory.getLogger(FeatureRegistry.class);
     private final Map<String, BotFeature> features = new LinkedHashMap<>();
     private final Map<String, String> actions = new HashMap<>();
     private final Optional<BotFeatureRepository> assignments;
     private final List<String> defaults;
 
     private final Optional<BotRepository> bots;
-    private final Optional<ConversationService> chats;
+    private final Optional<TypingIndicator> typing;
 
     public FeatureRegistry(
             List<BotFeature> implementations, Optional<BotFeatureRepository> assignments) {
@@ -34,8 +37,8 @@ public class FeatureRegistry {
             List<BotFeature> implementations,
             Optional<BotFeatureRepository> assignments,
             Optional<BotRepository> bots,
-            Optional<ConversationService> chats) {
-        this.chats = chats;
+            Optional<TypingIndicator> typing) {
+        this.typing = typing;
         this.bots = bots;
         this.assignments = assignments;
         var ordered = new ArrayList<>(implementations);
@@ -55,6 +58,8 @@ public class FeatureRegistry {
                         .filter(BotFeature.Metadata::enabledByDefault)
                         .map(BotFeature.Metadata::code)
                         .toList();
+        if (metadata().stream().filter(BotFeature.Metadata::fallbackForInput).count() > 1)
+            throw new IllegalStateException("Only one feature may handle unmatched input");
     }
 
     private void addAction(String text, String code) {
@@ -64,6 +69,47 @@ public class FeatureRegistry {
 
     public Optional<BotFeature> find(String code) {
         return Optional.ofNullable(features.get(code));
+    }
+
+    public boolean available(String code, long botId) {
+        var feature = features.get(code);
+        if (feature == null) return false;
+        for (var capability : feature.metadata().requiredCapabilities()) {
+            try {
+                if (!capability.ready().test(botId)) return false;
+            } catch (RuntimeException | LinkageError e) {
+                log.warn(
+                        "Readiness check failed for feature {} capability {} ({})",
+                        code,
+                        capability.name(),
+                        e.getClass().getSimpleName());
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public Optional<String> callbackCode(String data) {
+        if (data == null || data.getBytes(StandardCharsets.UTF_8).length > 64)
+            return Optional.empty();
+        var feature = features.get(data);
+        if (feature != null) return Optional.of(data);
+        var parts = data.split(":", 3);
+        if (parts.length != 3 || parts[0].isBlank() || parts[1].isBlank() || parts[2].isBlank())
+            return Optional.empty();
+        feature = features.get(parts[0]);
+        return feature != null && feature.metadata().callbackActions().contains(parts[1])
+                ? Optional.of(parts[0])
+                : Optional.empty();
+    }
+
+    public Optional<String> fallback(long botId) {
+        var enabled = enabled(botId);
+        return features.entrySet().stream()
+                .filter(entry -> enabled.containsKey(entry.getKey()))
+                .filter(entry -> entry.getValue().metadata().fallbackForInput())
+                .map(Map.Entry::getKey)
+                .findFirst();
     }
 
     public List<BotFeature.Metadata> metadata() {
@@ -101,7 +147,10 @@ public class FeatureRegistry {
 
     public List<String> menuActions(Map<String, Enabled> enabled) {
         return features.entrySet().stream()
-                .filter(entry -> enabled.containsKey(entry.getKey()))
+                .filter(
+                        entry ->
+                                enabled.containsKey(entry.getKey())
+                                        && enabled.get(entry.getKey()).showKeyboard())
                 .flatMap(entry -> entry.getValue().metadata().menuActions().stream().sorted())
                 .toList();
     }
@@ -159,13 +208,9 @@ public class FeatureRegistry {
         if (!bot.enabled() || code == null) return false;
         var enabled = enabled(bot.id());
         var settings = enabled.get(code);
-        if (settings == null) return false;
-        if (bot.type() == BotType.MANAGED && !code.equals("chats") && chats.isPresent()) {
-            var actor = callback == null ? message.from() : callback.from();
-            if (actor == null || actor.id() == null || !actor.id().equals(message.chat().id()))
-                return false;
-            chats.get().selectFeature(new BotUserId(bot.id(), actor.id()), code);
-        }
+        if (settings == null || !available(code, bot.id())) return false;
+        if (bot.type() == BotType.MANAGED)
+            typing.ifPresent(indicator -> indicator.show(bot, message.chat().id()));
         features.get(code)
                 .execute(
                         new BotFeature.Request(
@@ -176,5 +221,22 @@ public class FeatureRegistry {
                                 settings.showKeyboard(),
                                 menuActions(enabled)));
         return true;
+    }
+
+    public void cancel(BotContext bot, Message message) {
+        if (!bot.enabled()) return;
+        var enabled = enabled(bot.id());
+        for (var entry : enabled.entrySet()) {
+            if (!available(entry.getKey(), bot.id())) continue;
+            features.get(entry.getKey())
+                    .cancel(
+                            new BotFeature.Request(
+                                    bot,
+                                    message,
+                                    null,
+                                    false,
+                                    entry.getValue().showKeyboard(),
+                                    menuActions(enabled)));
+        }
     }
 }

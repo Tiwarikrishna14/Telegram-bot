@@ -4,13 +4,10 @@ import com.smartai.telegrambot.dto.TelegramDtos.*;
 import com.smartai.telegrambot.feature.FeatureConversations;
 import com.smartai.telegrambot.feature.FeatureRegistry;
 import com.smartai.telegrambot.persistence.BotType;
-import com.smartai.telegrambot.persistence.BotUserId;
 import com.smartai.telegrambot.service.BotContext;
-import com.smartai.telegrambot.service.ConversationService;
 import com.smartai.telegrambot.service.TelegramApiService;
 import com.smartai.telegrambot.service.TelegramKeyboardService;
 import java.util.Optional;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -22,26 +19,12 @@ public class TelegramMessageHandler {
 
     private final FeatureConversations conversations;
 
-    private final Optional<ConversationService> chats;
-
     public TelegramMessageHandler(
             FeatureRegistry features,
             TelegramApiService api,
             TelegramKeyboardService keyboard,
             FeatureConversations conversations,
             Optional<MasterBotHandler> management) {
-        this(features, api, keyboard, conversations, management, Optional.empty());
-    }
-
-    @Autowired
-    public TelegramMessageHandler(
-            FeatureRegistry features,
-            TelegramApiService api,
-            TelegramKeyboardService keyboard,
-            FeatureConversations conversations,
-            Optional<MasterBotHandler> management,
-            Optional<ConversationService> chats) {
-        this.chats = chats;
         this.management = management;
         this.conversations = conversations;
         this.features = features;
@@ -63,13 +46,11 @@ public class TelegramMessageHandler {
             management.get().handle(bot, message, callback);
             return;
         }
-        if (callback.data() == null || !bot.enabled()) return;
-        String code = callback.data().startsWith("chats:") ? "chats" : callback.data();
-        if (features.find(code).isEmpty()) return;
-        var owner = new BotUserId(bot.id(), message.chat().id());
-        chats.ifPresent(service -> service.register(owner));
-        conversations.takeReply(bot.id(), message.chat().id(), callback.from().id());
-        if (!features.execute(code, bot, message, callback, false))
+        if (!bot.enabled()) return;
+        var code = features.callbackCode(callback.data());
+        if (code.isEmpty()) return;
+        conversations.clear(bot.id(), message.chat().id(), callback.from().id());
+        if (!features.execute(code.get(), bot, message, callback, false))
             respond(bot, message.chat().id(), "This feature is unavailable.");
     }
 
@@ -88,38 +69,40 @@ public class TelegramMessageHandler {
             return;
         }
         if (!bot.enabled()) return;
-        var owner = new BotUserId(bot.id(), id);
-        if (chats.isPresent()) {
-            if (message.from() == null || !id.equals(message.from().id())) return;
-            chats.get().register(owner);
-        }
+        if (message.from() != null && !id.equals(message.from().id())) return;
         String text = message.text();
-        if (text != null && !text.isBlank()) {
-            text = text.strip();
-            String action =
-                    features.action(
-                            switch (text) {
-                                case "Back" -> "/back";
-                                case "Cancel" -> "/cancel";
-                                default -> text;
-                            });
-            String pendingCode =
-                    message.from() == null || message.from().id() == null
-                            ? null
-                            : conversations.takeReply(bot.id(), id, message.from().id());
-            boolean continuation = action == null && !text.startsWith("/") && pendingCode != null;
-            if (continuation) action = pendingCode;
-            if (action != null) {
-                if (!features.execute(action, bot, message, null, continuation))
-                    respond(bot, id, "This feature is unavailable.");
-                return;
-            }
+        if (text != null) text = text.strip();
+        boolean hasText = text != null && !text.isBlank();
+        String input =
+                switch (text) {
+                    case "Back" -> "/back";
+                    case "Cancel" -> "/cancel";
+                    case null, default -> text;
+                };
+        String action = hasText ? features.action(input) : null;
+        boolean hasMedia = message.document() != null || message.photo() != null;
+        Long userId = message.from() == null ? null : message.from().id();
+        String pendingCode =
+                userId == null || !hasText && !hasMedia
+                        ? null
+                        : conversations.takeReply(bot.id(), id, userId);
+        if (hasText && (action != null || input.startsWith("/"))) {
+            if ("/back".equalsIgnoreCase(input) || "/cancel".equalsIgnoreCase(input))
+                features.cancel(bot, message);
+            if (action != null && features.execute(action, bot, message, null, false)) return;
+            respond(bot, id, action == null ? "Unknown command." : "This feature is unavailable.");
+            return;
         }
-        if (chats.isPresent()
-                && ((text != null && !text.isBlank() && !text.startsWith("/"))
-                        || message.document() != null
-                        || message.photo() != null)
-                && features.execute("chats", bot, message, null, false)) return;
+        if (pendingCode != null && (hasText || hasMedia)) {
+            if (features.execute(pendingCode, bot, message, null, true)) return;
+            respond(bot, id, "This feature is unavailable.");
+            return;
+        }
+        if (hasText && !text.startsWith("/") || hasMedia) {
+            var fallback = features.fallback(bot.id());
+            if (fallback.isPresent() && features.execute(fallback.get(), bot, message, null, false))
+                return;
+        }
         respond(
                 bot,
                 id,

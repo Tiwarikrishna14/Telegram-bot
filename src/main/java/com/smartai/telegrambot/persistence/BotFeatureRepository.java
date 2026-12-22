@@ -13,6 +13,13 @@ public interface BotFeatureRepository extends Repository<BotFeature, BotFeatureI
 
     Optional<BotFeature> findById(BotFeatureId id);
 
+    @Query(
+            """
+        select a from BotFeature a join Feature f on f.id=a.id.featureId
+        where a.id.botId=:botId and f.featureCode=:code and f.status=ACTIVE
+        """)
+    Optional<BotFeature> findByCode(long botId, String code);
+
     List<BotFeature> findByIdBotId(long botId);
 
     interface Enabled {

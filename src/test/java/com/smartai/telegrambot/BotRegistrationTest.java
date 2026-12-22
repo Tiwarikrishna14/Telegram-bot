@@ -13,6 +13,8 @@ import com.smartai.telegrambot.dto.TelegramDtos.BotUser;
 import com.smartai.telegrambot.dto.TelegramDtos.ReplyKeyboard;
 import com.smartai.telegrambot.dto.TelegramDtos.WebhookInfo;
 import com.smartai.telegrambot.exception.TelegramApiException;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchProvider.Scope;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchSettings;
 import com.smartai.telegrambot.persistence.*;
 import com.smartai.telegrambot.service.*;
 import com.smartai.telegrambot.service.BotEditService.Edit;
@@ -448,6 +450,110 @@ class BotRegistrationTest {
         verify(api).setMyCommands(context, List.of());
         edits.apply(801, id, new Edit(ENABLE, "help"));
         verify(api, times(2)).setMyCommands(context, commands);
+    }
+
+    @Test
+    void changesAndResetsOnlySearchConfigurationThroughModifyBot() throws Exception {
+        long id = managed(6201);
+        var runtime = registry.active(id);
+        String code = "group_search";
+        assertThat(edits.view(801, id).groupSearch()).isNull();
+        assertThatThrownBy(() -> edits.apply(801, id, new Edit(SEARCH_DEFAULT, "CHANNELS")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(features.enabled(801, id)).doesNotContainKey(code);
+        edits.apply(801, id, new Edit(ENABLE, code));
+        edits.apply(801, id, new Edit(HIDE_KEYBOARD, code));
+        clearInvocations(api);
+        assertThat(edits.view(801, id).groupSearch()).isEqualTo(GroupSearchSettings.DEFAULT);
+        String path = PATH + "/" + id;
+        var response =
+                mvc.perform(
+                                post(path)
+                                        .secure(true)
+                                        .header("Authorization", "Bearer " + KEY)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(
+                                                "{\"field\":\"SEARCH_DEFAULT\",\"value\":\"CHANNELS\"}"))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        assertThat(mapper.readTree(response).path("groupSearch").path("defaultScope").asText())
+                .isEqualTo("CHANNELS");
+        assertThat(response).doesNotContain(KEY, runtime.orElseThrow().token());
+        edits.apply(801, id, new Edit(SEARCH_DEFAULT, "10"));
+        edits.apply(801, id, new Edit(SEARCH_DEFAULT, "SHOW"));
+        var changed = new GroupSearchSettings(Scope.CHANNELS, 10, false);
+        assertThat(features.configuration(801, id, code)).isEqualTo(changed);
+        for (String invalid :
+                List.of("0", "6", "ALL_USERS", "password=secret", "{\"apiKey\":\"secret\"}"))
+            assertThatThrownBy(() -> edits.apply(801, id, new Edit(SEARCH_DEFAULT, invalid)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> features.updateConfiguration(801, id, "help", "10"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> features.configuration(802, id, code))
+                .isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> features.resetConfiguration(802, id, code))
+                .isInstanceOf(SecurityException.class);
+        assertThat(edits.view(801, id).groupSearch()).isEqualTo(changed);
+        edits.apply(801, id, new Edit(SEARCH_DEFAULT, "RESET"));
+        assertThat(edits.view(801, id).groupSearch()).isEqualTo(GroupSearchSettings.DEFAULT);
+        assertThat(features.enabled(801, id).get(code).showKeyboard()).isFalse();
+        assertThat(
+                        jdbc.queryForObject(
+                                "select configuration::text from bot_features a join features f on f.id=a.feature_id where a.bot_id=? and f.feature_code='group_search'",
+                                String.class,
+                                id))
+                .isEqualTo("{}");
+        assertThat(registry.active(id)).isEqualTo(runtime);
+        verifyNoInteractions(api);
+    }
+
+    @Test
+    void copiesOnlySupportedSettingsWithBothOwnersChecked() {
+        long source = managed(6202), target = managed(6203);
+        owners.save(new BotOwner(6204, Status.ACTIVE));
+        long foreign =
+                service.register(
+                                6204,
+                                new BotRegistrationService.Request(
+                                        token(6205), UpdateMode.WEBHOOK, null, null))
+                        .botId();
+        String code = "group_search";
+        features.enable(801, source, code);
+        features.enable(801, target, code);
+        features.enable(6204, foreign, code);
+        features.updateConfiguration(801, target, code, false);
+        features.updateConfiguration(801, source, code, "3");
+        features.disable(801, source, "chats");
+        assertThatThrownBy(() -> features.copyConfiguration(801, foreign, target, code))
+                .isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> features.copyConfiguration(801, source, foreign, code))
+                .isInstanceOf(SecurityException.class);
+        assertThatThrownBy(
+                        () ->
+                                edits.apply(
+                                        801,
+                                        target,
+                                        new Edit(
+                                                COPY_SEARCH_SETTINGS,
+                                                null,
+                                                source,
+                                                null,
+                                                false,
+                                                null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        edits.apply(801, target, new Edit(COPY_SEARCH_SETTINGS, null, source, null, true, null));
+        features.resetConfiguration(801, source, code);
+        assertThat(edits.view(801, target).groupSearch().pageSize()).isEqualTo(3);
+        assertThat(features.enabled(801, target)).containsKey("chats");
+        assertThat(features.enabled(801, target).get(code).showKeyboard()).isFalse();
+        assertThat(edits.view(801, source).groupSearch()).isEqualTo(GroupSearchSettings.DEFAULT);
+        features.disable(801, target, code);
+        assertThatThrownBy(() -> features.copyConfiguration(801, source, target, code))
+                .isInstanceOf(IllegalArgumentException.class);
+        features.enable(801, target, code);
+        assertThat(features.searchDefaults(801, target).pageSize()).isEqualTo(3);
     }
 
     @Test

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+umask 077
+ulimit -c 0
+cd "$(dirname "$0")/.."
+export CALL_HOME="${CALL_HOME:-$HOME/.local/share/telegram-call-poc}"
+export CALL_TDJSON="${CALL_TDJSON:-$PWD/.tdlib/libtdjson.so}"
+export CALL_NTG="${CALL_NTG:-$PWD/.tdlib/voice-3.0.7/libntgcalls.so}"
+jar=target/smart-ai-telegram-bot-0.0.1-SNAPSHOT.jar
+
+fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
+[[ -r "$jar" ]] || fail 'Build the application jar with mvn verify first.'
+[[ -r "$CALL_TDJSON" ]] || fail 'Missing CALL_TDJSON library.'
+if [[ ${1:-} = call && ${CALL_ENABLED:-false} != true ]]; then fail "Live calls disabled."; fi
+case "${1:-}" in
+    setup)
+        [[ -t 0 && -t 1 ]] || fail 'Use a private terminal.'
+        [[ "$CALL_HOME" = /* && ! -L "$CALL_HOME" ]] || fail 'Use a dedicated absolute CALL_HOME directory.'
+        mkdir -p -m 700 "$CALL_HOME"
+        [[ $(stat -c %a "$CALL_HOME") = 700 && -O "$CALL_HOME" ]] || fail 'CALL_HOME must be private and mode 700.'
+        key="$CALL_HOME/session.key"
+        hash="$CALL_HOME/api-hash"
+        [[ ! -L "$key" && ! -L "$hash" ]] || fail 'Secret files must not be symlinks.'
+        set -C
+        if [[ ! -e "$key" ]]; then
+            [[ ! -e "$CALL_HOME/voice-session" ]] || fail 'Restore the original key for this session.'
+            openssl rand 32 > "$key"
+            chmod 600 "$key"
+        fi
+        [[ $(stat -c %s "$key") = 32 ]] || fail 'Expected a 32-byte session key.'
+        if [[ ! -s "$hash" ]]; then
+            [[ ! -e "$hash" ]] || fail 'The existing api-hash file is empty.'
+            read -rsp 'Telegram API hash: ' secret
+            echo
+            [[ "$secret" =~ ^[a-fA-F0-9]{32}$ ]] || fail 'Expected a Telegram API hash.'
+            printf '%s' "$secret" > "$hash"
+            unset secret
+            chmod 600 "$hash"
+        fi
+        echo 'Private files ready. Starting authorization and checking the restored session.'
+        if [[ -z ${CALL_API_ID:-} ]]; then read -rsp 'Telegram API ID: ' CALL_API_ID; echo; fi
+        if [[ -z ${CALL_ACCOUNT_ID:-} ]]; then read -rsp 'Caller Telegram user ID (not phone number): ' CALL_ACCOUNT_ID; echo; fi
+        export CALL_API_ID CALL_ACCOUNT_ID
+        scripts/telegram-call authorize
+        exec scripts/telegram-call check
+        ;;
+    call|authorize|check|identity)
+        [[ -d "$CALL_HOME" && -r "$CALL_HOME/session.key" && -r "$CALL_HOME/api-hash" ]] || fail 'Missing private files. Run scripts/telegram-call setup in your private terminal.'
+        if [[ -t 0 && -t 1 ]]; then
+            if [[ -z ${CALL_API_ID:-} ]]; then read -rsp 'Telegram API ID: ' CALL_API_ID; echo; fi
+            if [[ $1 != identity && -z ${CALL_ACCOUNT_ID:-} ]]; then read -rsp 'Caller Telegram user ID (not phone number): ' CALL_ACCOUNT_ID; echo; fi
+            if [[ $1 != authorize && $1 != identity ]]; then
+                if [[ -z ${CALL_RECIPIENT_ID:-} ]]; then read -rsp 'Recipient Telegram user ID (not phone number): ' CALL_RECIPIENT_ID; echo; fi
+                if [[ -z ${CALL_RECIPIENT_USERNAME:-} ]]; then read -rsp 'Recipient username without @: ' CALL_RECIPIENT_USERNAME; echo; fi
+            fi
+            export CALL_API_ID CALL_ACCOUNT_ID CALL_RECIPIENT_ID CALL_RECIPIENT_USERNAME
+        fi
+        ;;
+esac
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -XX:-CreateCoredumpOnCrash -XX:ErrorFile=/dev/null \
+    -Dloader.main=com.smartai.telegrambot.feature.calling.CallOperator \
+    -cp "$jar" org.springframework.boot.loader.launch.PropertiesLauncher "$@"

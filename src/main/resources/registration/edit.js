@@ -18,6 +18,7 @@ function render(data) {
     bot = data;
     main.hidden = false;
     el('title').textContent = '@' + bot.username + ' · ' + bot.status;
+    const search = bot.groupSearch;
     el('summary').textContent = [
         'Telegram · ' + bot.displayName,
         'Description — ' + (bot.description ?? 'Not recorded'),
@@ -25,6 +26,8 @@ function render(data) {
         'Commands' + (bot.automatic ? ' (automatic)' : ''), commands(bot.commands) || 'None',
         '', 'Platform · ' + bot.mode, 'Welcome — ' + (bot.welcome || 'Default'),
         'Language — ' + (bot.language || 'en'), 'Keyboard — ' + (bot.oneTime ? 'One-time' : 'Persistent'),
+        'Typing indicator — ' + (bot.showTyping ? 'On' : 'Off'),
+        ...(search ? ['Search defaults — ' + search.defaultScope + ', ' + search.pageSize + ' per page, flagged chats ' + (search.hideFlagged ? 'hidden' : 'shown')] : []),
         ...bot.features.map(f => f.name + ' — ' + (!f.enabled ? 'off' : f.showKeyboard ? 'on with keyboard' : 'on without keyboard'))
     ].join('\n');
 }
@@ -74,12 +77,32 @@ function choose() {
     } else if (action === 'TOKEN') {
         add('input').type = 'password';
         hint = 'Enter the replacement BotFather token for this bot. It will be verified before saving.';
+    } else if (action === 'TYPING') {
+        select([['OFF', 'Off'], ['ON', 'On']], bot.showTyping ? 'ON' : 'OFF');
+        hint = 'Show “typing…” in Telegram while the bot prepares a reply.';
     } else if (action === 'KEYBOARD') {
         select([['persistent','Persistent'],['once','One-time']], bot.oneTime ? 'once' : 'persistent');
+    } else if (action === 'SEARCH_DEFAULT' || action === 'COPY_SEARCH_SETTINGS') {
+        if (!bot.groupSearch) {
+            hint = 'Start the bot and enable Group Search to edit its defaults.';
+            save.disabled = true;
+        } else if (action === 'COPY_SEARCH_SETTINGS') {
+            hint = 'Choose an active bot you own with Group Search enabled. Assignments and keyboards stay unchanged.';
+            select(bot.sources.map(s => [s.id, '@' + s.username]));
+        } else {
+            hint = 'Change one default for new searches or reset all three. Saved chats stay unchanged.';
+            const menu = select([
+                ['', 'Choose a change'], ['ALL', 'All public chats'], ['GROUPS', 'Groups only'],
+                ['CHANNELS', 'Channels only'], ['3', '3 per page'], ['5', '5 per page'], ['10', '10 per page'],
+                ['HIDE', 'Hide scam or fake chats'], ['SHOW', 'Show flagged chats'], ['RESET', 'Reset search defaults']
+            ]);
+            save.disabled = true;
+            menu.onchange = () => { save.disabled = busy || !menu.value; };
+        }
     } else if (action === 'DEFAULTS') {
-        hint = 'Restore platform feature assignments and keyboard defaults.';
+        hint = 'Restore platform feature assignments, keyboard visibility and Group Search defaults.';
     } else if (action.startsWith('COPY')) {
-        hint = 'Choose another active bot you own. Only feature assignments and their keyboard settings are copied.';
+        hint = 'Choose another active bot you own. Copying a feature includes its keyboard visibility and any Group Search defaults that apply.';
         const source = select(bot.sources.map(s => [s.id, '@' + s.username]));
         if (action === 'COPY_SELECTED' && source.value) {
             const choices = add('div');
@@ -167,7 +190,12 @@ save.onclick = () => {
     const action = field.value;
     const value = controls.firstElementChild?.value;
     const payload = {field:action, value};
-    if (action.startsWith('COPY') || action === 'DEFAULTS') {
+    if (action === 'SEARCH_DEFAULT' && value === 'RESET' && !confirm('Reset the three search defaults for @' + bot.username + '?')) return;
+    if (action === 'COPY_SEARCH_SETTINGS') {
+        if (!confirm('Replace only the search defaults for @' + bot.username + '?')) return;
+        payload.source = value;
+        payload.confirmed = true;
+    } else if (action.startsWith('COPY') || action === 'DEFAULTS') {
         if (!confirm('Replace ' + (action === 'COPY_SELECTED' ? 'selected' : 'all') + ' feature settings on @' + bot.username + '?')) return;
         payload.confirmed = true;
         payload.source = value;

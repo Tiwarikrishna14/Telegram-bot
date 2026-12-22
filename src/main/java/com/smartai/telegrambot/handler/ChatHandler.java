@@ -28,7 +28,11 @@ public class ChatHandler implements BotFeature {
                             new BotCommand(
                                     "language", "Set your keyboard language, e.g. /language es")),
                     Set.of("New Chat", "Chat History", "Clear Chat", "Delete Conversation"),
-                    true);
+                    true,
+                    Set.of("list", "select", "messages", "clear", "delete", "cancel"),
+                    true,
+                    Category.TELEGRAM,
+                    List.of());
     private final TelegramApiService api;
     private final TelegramKeyboardService keyboard;
     private final ConversationService chats;
@@ -46,7 +50,11 @@ public class ChatHandler implements BotFeature {
 
     public void execute(Request request) {
         long chatId = request.message().chat().id();
+        if (request.callback() == null
+                && (request.message().from() == null
+                        || !Objects.equals(request.message().from().id(), chatId))) return;
         var owner = new BotUserId(request.bot().id(), chatId);
+        chats.register(owner);
         SendMessageRequest response;
         try {
             response =
@@ -58,6 +66,13 @@ public class ChatHandler implements BotFeature {
                             "This conversation or action is unavailable. Use /history or /newchat.");
         }
         api.sendMessage(request.bot(), response);
+    }
+
+    @Override
+    public void cancel(Request request) {
+        if (request.message().from() == null) return;
+        chats.cancelPendingActionIfPresent(
+                new BotUserId(request.bot().id(), request.message().from().id()));
     }
 
     private SendMessageRequest reply(Request request, String text) {

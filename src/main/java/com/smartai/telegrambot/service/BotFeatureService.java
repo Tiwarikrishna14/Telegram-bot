@@ -1,6 +1,10 @@
 package com.smartai.telegrambot.service;
 
+import com.smartai.telegrambot.feature.BotFeature.Metadata;
+import com.smartai.telegrambot.feature.FeatureConfiguration;
 import com.smartai.telegrambot.feature.FeatureRegistry;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchHandler;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchSettings;
 import com.smartai.telegrambot.persistence.*;
 import java.util.*;
 import org.springframework.beans.factory.ObjectProvider;
@@ -51,6 +55,28 @@ public class BotFeatureService {
                 .toList();
     }
 
+    public record CatalogEntry(
+            long id, Metadata metadata, boolean enabled, boolean showKeyboard, boolean available) {}
+
+    @Transactional(readOnly = true)
+    public List<CatalogEntry> catalog(long actor, long botId) {
+        var enabled = enabled(actor, botId);
+        var entries = new ArrayList<CatalogEntry>();
+        for (var feature : available()) {
+            var code = feature.getFeatureCode();
+            var metadata = registry.find(code).orElseThrow().metadata();
+            var config = enabled.get(code);
+            entries.add(
+                    new CatalogEntry(
+                            feature.getId(),
+                            metadata,
+                            config != null,
+                            config != null && config.showKeyboard(),
+                            registry.available(code, botId)));
+        }
+        return List.copyOf(entries);
+    }
+
     public Map<String, FeatureRegistry.Enabled> enabled(long actor, long botId) {
         requireManaged(actor, botId);
         return registry.enabled(botId);
@@ -70,7 +96,7 @@ public class BotFeatureService {
         var row = assignments.findById(id).orElseGet(() -> new BotFeature(id, enabled));
         row.setEnabled(enabled);
         assignments.save(row);
-        publishAfterCommit(botId);
+        publishAfterCommit(botId, enabled ? List.of() : List.of(code));
     }
 
     public void updateConfiguration(long actor, long botId, String code, boolean showKeyboard) {
@@ -82,6 +108,52 @@ public class BotFeatureService {
         row.setShowKeyboard(showKeyboard);
     }
 
+    private FeatureConfiguration defaults(String code) {
+        return registry.find(code)
+                .map(feature -> feature.defaultConfiguration())
+                .orElseThrow(
+                        () -> new IllegalArgumentException("Feature has no configurable settings"));
+    }
+
+    private BotFeature configuredAssignment(long actor, long botId, String code) {
+        requireManaged(actor, botId);
+        return assignments
+                .findByCode(botId, code)
+                .filter(BotFeature::isEnabled)
+                .orElseThrow(() -> new IllegalArgumentException("Feature is disabled"));
+    }
+
+    @Transactional(readOnly = true)
+    public FeatureConfiguration configuration(long actor, long botId, String code) {
+        return configuredAssignment(actor, botId, code).configuration(defaults(code));
+    }
+
+    public void updateConfiguration(long actor, long botId, String code, String option) {
+        var row = configuredAssignment(actor, botId, code);
+        row.configure(row.configuration(defaults(code)).select(option));
+    }
+
+    public void resetConfiguration(long actor, long botId, String code) {
+        var row = configuredAssignment(actor, botId, code);
+        defaults(code);
+        row.resetConfiguration();
+    }
+
+    public void copyConfiguration(long actor, long source, long target, String code) {
+        if (source == target) throw new IllegalArgumentException("Choose a different target bot");
+        var destination = configuredAssignment(actor, target, code);
+        destination.configure(configuration(actor, source, code));
+    }
+
+    @Transactional(readOnly = true)
+    public GroupSearchSettings searchDefaults(long actor, long botId) {
+        return (GroupSearchSettings) configuration(actor, botId, GroupSearchHandler.CODE);
+    }
+
+    public void updateSearchDefault(long actor, long botId, String option) {
+        updateConfiguration(actor, botId, GroupSearchHandler.CODE, option);
+    }
+
     void initializeRegistration(long actor, Bot target, Long sourceId) {
         if (target.getStatus() != Status.PENDING || target.getOwner().getTelegramUserId() != actor)
             throw new SecurityException("Bot access denied");
@@ -89,7 +161,7 @@ public class BotFeatureService {
             registry.assignDefaults(target.getId());
             return;
         }
-        applyConfiguration(target.getId(), enabled(actor, sourceId), null);
+        applyConfiguration(target.getId(), sourceId, enabled(actor, sourceId), null);
     }
 
     public void replace(
@@ -101,8 +173,8 @@ public class BotFeatureService {
         if (selected != null
                 && (values == null || selected.isEmpty() || !values.keySet().containsAll(selected)))
             throw new IllegalArgumentException("Select enabled features");
-        applyConfiguration(target, values, selected);
-        publishAfterCommit(target);
+        var disabled = applyConfiguration(target, source, values, selected);
+        publishAfterCommit(target, disabled);
     }
 
     public void copyEnabled(long actor, long sourceId, long targetId) {
@@ -110,12 +182,15 @@ public class BotFeatureService {
             throw new IllegalArgumentException("Choose a different target bot");
         requireManaged(actor, targetId);
         var source = enabled(actor, sourceId);
-        applyConfiguration(targetId, source, source.keySet());
-        publishAfterCommit(targetId);
+        var disabled = applyConfiguration(targetId, sourceId, source, source.keySet());
+        publishAfterCommit(targetId, disabled);
     }
 
-    private void applyConfiguration(
-            long target, Map<String, FeatureRegistry.Enabled> source, Set<String> selected) {
+    private List<String> applyConfiguration(
+            long target,
+            Long sourceId,
+            Map<String, FeatureRegistry.Enabled> source,
+            Set<String> selected) {
         var disabled = new ArrayList<String>();
         var visible = new ArrayList<String>();
         var hidden = new ArrayList<String>();
@@ -131,13 +206,32 @@ public class BotFeatureService {
         if (!disabled.isEmpty()) assignments.configure(target, disabled, false, true);
         if (!visible.isEmpty()) assignments.configure(target, visible, true, true);
         if (!hidden.isEmpty()) assignments.configure(target, hidden, true, false);
+        for (var feature : registry.metadata()) {
+            String code = feature.code();
+            if (selected != null && !selected.contains(code)) continue;
+            var defaults = registry.find(code).orElseThrow().defaultConfiguration();
+            if (defaults == null) continue;
+            if (sourceId == null) {
+                assignments.findByCode(target, code).ifPresent(BotFeature::resetConfiguration);
+            } else if (source.containsKey(code)) {
+                var settings =
+                        assignments
+                                .findByCode(sourceId, code)
+                                .orElseThrow()
+                                .configuration(defaults);
+                assignments.findByCode(target, code).orElseThrow().configure(settings);
+            }
+        }
+        return disabled;
     }
 
-    private void publishAfterCommit(long botId) {
+    private void publishAfterCommit(long botId, List<String> disabled) {
         TransactionSynchronizationManager.registerSynchronization(
                 new TransactionSynchronization() {
                     @Override
                     public void afterCommit() {
+                        for (String code : disabled)
+                            registry.find(code).orElseThrow().onDisabled(botId);
                         runtime.getObject().refreshCommands(botId);
                     }
                 });

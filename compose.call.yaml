@@ -1,0 +1,44 @@
+services:
+  call:
+    profiles: [operator]
+    image: ${CALL_IMAGE:-telegram-bot-bot:latest}
+    user: "${CALL_UID:?Set CALL_UID}:${CALL_GID:?Set CALL_GID}"
+    restart: "no"
+    read_only: true
+    stdin_open: true
+    tty: true
+    stop_grace_period: 35s
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:rw,exec,nosuid,size=64m
+    entrypoint:
+      - java
+      - -XX:-CreateCoredumpOnCrash
+      - -XX:ErrorFile=/dev/null
+      - -Dloader.main=com.smartai.telegrambot.feature.calling.CallOperator
+      - -cp
+      - /operator.jar
+      - org.springframework.boot.loader.launch.PropertiesLauncher
+    command: [smoke]
+    environment:
+      CALL_HOME: /var/lib/call
+      CALL_TDJSON: /opt/libtdjson.so
+      CALL_NTG: /opt/libntgcalls.so
+      CALL_ENABLED: "false"
+      CALL_API_ID: ${CALL_API_ID:-}
+      CALL_ACCOUNT_ID: ${CALL_ACCOUNT_ID:-}
+      CALL_RECIPIENT_ID: ${CALL_RECIPIENT_ID:-}
+      CALL_RECIPIENT_USERNAME: ${CALL_RECIPIENT_USERNAME:-}
+      CALL_TIMEOUT_SECONDS: ${CALL_TIMEOUT_SECONDS:-45}
+    volumes:
+      - type: bind
+        source: ${CALL_HOME:?Set a dedicated CALL_HOME}
+        target: /var/lib/call
+        bind:
+          create_host_path: false
+      - ./target/smart-ai-telegram-bot-0.0.1-SNAPSHOT.jar:/operator.jar:ro
+      - ./.tdlib/libtdjson.so:/opt/libtdjson.so:ro
+      - ./.tdlib/voice-3.0.7/libntgcalls.so:/opt/libntgcalls.so:ro

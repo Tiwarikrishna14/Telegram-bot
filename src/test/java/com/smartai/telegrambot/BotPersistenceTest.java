@@ -297,7 +297,7 @@ class BotPersistenceTest {
         featureService.synchronize();
         assertThat(featureService.available())
                 .extracting(Feature::getFeatureCode)
-                .containsExactlyInAnyOrder("welcome", "help", "chats");
+                .containsExactlyInAnyOrder("welcome", "help", "chats", "group_search");
         var bot = createBot(owners.save(new BotOwner(701, Status.ACTIVE)), 702, BotType.MANAGED);
         long id = bot.getId();
         assertThat(featureService.enabled(701, id)).containsOnlyKeys("welcome", "help", "chats");

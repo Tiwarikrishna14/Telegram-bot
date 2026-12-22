@@ -18,6 +18,7 @@ public class BotSettings {
     private String language;
 
     private String branding;
+    private boolean showTyping;
 
     @JdbcTypeCode(SqlTypes.JSON)
     private JsonNode keyboardPreferences;
@@ -69,6 +70,14 @@ public class BotSettings {
 
     public void setBranding(String branding) {
         this.branding = branding;
+    }
+
+    public boolean isShowTyping() {
+        return showTyping;
+    }
+
+    public void setShowTyping(boolean showTyping) {
+        this.showTyping = showTyping;
     }
 
     public boolean oneTimeKeyboard() {
