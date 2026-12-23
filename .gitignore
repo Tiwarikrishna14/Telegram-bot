@@ -4,3 +4,8 @@
 /package-lock.json
 /package.json
 /.env
+
+/.tdlib/
+/tdlib-session/
+/tdlib-secrets/
+/typescript

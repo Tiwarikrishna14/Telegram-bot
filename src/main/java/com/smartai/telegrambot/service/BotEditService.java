@@ -6,6 +6,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.smartai.telegrambot.dto.TelegramDtos.BotCommand;
 import com.smartai.telegrambot.feature.FeatureRegistry;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchHandler;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchSettings;
 import com.smartai.telegrambot.persistence.*;
 import java.util.*;
 import org.springframework.beans.factory.ObjectProvider;
@@ -25,6 +27,7 @@ public class BotEditService {
         WELCOME,
         LANGUAGE,
         KEYBOARD,
+        TYPING,
         COMMANDS,
         MODE,
         TOKEN,
@@ -32,6 +35,8 @@ public class BotEditService {
         DISABLE,
         SHOW_KEYBOARD,
         HIDE_KEYBOARD,
+        SEARCH_DEFAULT,
+        COPY_SEARCH_SETTINGS,
         COPY_ALL,
         COPY_SELECTED,
         DEFAULTS
@@ -68,12 +73,14 @@ public class BotEditService {
             String welcome,
             String language,
             boolean oneTime,
+            boolean showTyping,
             List<BotCommand> commands,
             List<BotCommand> availableCommands,
             boolean automatic,
             UpdateMode mode,
             List<Feature> features,
-            List<Source> sources) {}
+            List<Source> sources,
+            GroupSearchSettings groupSearch) {}
 
     public static class SyncFailed extends RuntimeException {
         SyncFailed(RuntimeException cause) {
@@ -143,12 +150,16 @@ public class BotEditService {
                 prefs.getWelcomeMessage(),
                 prefs.getLanguage(),
                 prefs.oneTimeKeyboard(),
+                prefs.isShowTyping(),
                 catalog.commands(bot, allowed),
                 allowed,
                 bot.getCommands() == null,
                 bot.getUpdateMode(),
                 options,
-                sources);
+                sources,
+                bot.getStatus() == Status.ACTIVE && enabled.containsKey(GroupSearchHandler.CODE)
+                        ? features.searchDefaults(actor, id)
+                        : null);
     }
 
     @Transactional(propagation = Propagation.NEVER)
@@ -161,13 +172,17 @@ public class BotEditService {
                     && bot.getStatus() != Status.STOPPED) throw new IllegalArgumentException();
             if (edit.field() == null) throw new IllegalArgumentException();
             if (edit.value() == null
-                    && !Set.of(Field.COPY_ALL, Field.COPY_SELECTED, Field.DEFAULTS)
+                    && !Set.of(
+                                    Field.COPY_ALL,
+                                    Field.COPY_SELECTED,
+                                    Field.COPY_SEARCH_SETTINGS,
+                                    Field.DEFAULTS)
                             .contains(edit.field())) throw new IllegalArgumentException();
             String value = Objects.requireNonNullElse(edit.value(), "").strip();
             if (edit.field() != Field.TOKEN && BOT_TOKEN.matcher(value).find())
                 throw new IllegalArgumentException();
             switch (edit.field()) {
-                case WELCOME, LANGUAGE, KEYBOARD -> {
+                case WELCOME, LANGUAGE, KEYBOARD, TYPING -> {
                     updatePreferences(id, edit.field(), value);
                     return;
                 }
@@ -189,6 +204,18 @@ public class BotEditService {
                 }
                 case DISABLE -> {
                     features.disable(actor, id, value);
+                    return;
+                }
+                case SEARCH_DEFAULT -> {
+                    if (value.equals("RESET"))
+                        features.resetConfiguration(actor, id, GroupSearchHandler.CODE);
+                    else features.updateSearchDefault(actor, id, value);
+                    return;
+                }
+                case COPY_SEARCH_SETTINGS -> {
+                    if (!edit.confirmed() || edit.source() == null)
+                        throw new IllegalArgumentException();
+                    features.copyConfiguration(actor, edit.source(), id, GroupSearchHandler.CODE);
                     return;
                 }
                 case SHOW_KEYBOARD, HIDE_KEYBOARD -> {
@@ -233,6 +260,10 @@ public class BotEditService {
                 if (!Arrays.asList(Locale.getISOLanguages()).contains(value))
                     throw new IllegalArgumentException();
                 prefs.setLanguage(value);
+            }
+            case TYPING -> {
+                if (!Set.of("ON", "OFF").contains(value)) throw new IllegalArgumentException();
+                prefs.setShowTyping(value.equals("ON"));
             }
             case KEYBOARD -> {
                 if (!Set.of("once", "persistent").contains(value))

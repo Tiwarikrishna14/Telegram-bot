@@ -5,9 +5,15 @@ import static com.smartai.telegrambot.constants.TelegramConstants.BOT_TOKEN;
 import com.smartai.telegrambot.config.TelegramProperties;
 import com.smartai.telegrambot.dto.TelegramDtos.*;
 import com.smartai.telegrambot.exception.TelegramApiException;
+import com.smartai.telegrambot.feature.BotFeature.Category;
 import com.smartai.telegrambot.feature.FeatureConversations;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchHandler;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchProvider.Scope;
+import com.smartai.telegrambot.feature.groupsearch.GroupSearchSettings;
 import com.smartai.telegrambot.persistence.*;
 import com.smartai.telegrambot.service.*;
+import com.smartai.telegrambot.service.BotEditService.Field;
+import com.smartai.telegrambot.service.BotFeatureService.CatalogEntry;
 import java.net.URI;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -20,13 +26,13 @@ import org.springframework.stereotype.Component;
 @Profile("database")
 public class MasterBotHandler {
     private static final Pattern ACTION =
-            Pattern.compile("m:([a-z]+):([0-9]{1,19}):([0-9]{1,8})(?::([0-9a-f]{1,19}))?");
+            Pattern.compile(
+                    "m:([a-z]+):([0-9]{1,19}):([0-9]{1,8})(?::([0-9a-f]{1,19}|[A-Z]{1,10}))?");
     private final TelegramApiService api;
     private final TelegramKeyboardService keyboard;
     private final FeatureConversations conversations;
     private final BotOwnerRepository owners;
     private final BotRepository bots;
-    private final FeatureRepository catalog;
     private final BotFeatureService features;
     private final BotEditService edits;
     private final BotManagementService management;
@@ -38,7 +44,6 @@ public class MasterBotHandler {
             FeatureConversations conversations,
             BotOwnerRepository owners,
             BotRepository bots,
-            FeatureRepository catalog,
             BotFeatureService features,
             BotManagementService management,
             BotEditService edits,
@@ -49,7 +54,6 @@ public class MasterBotHandler {
         this.conversations = conversations;
         this.owners = owners;
         this.bots = bots;
-        this.catalog = catalog;
         this.features = features;
         this.management = management;
         this.edits = edits;
@@ -201,7 +205,13 @@ public class MasterBotHandler {
                         if (bot.getStatus() != Status.ACTIVE) throw new SecurityException();
                         registration(master, actor, id);
                     }
-                    case "edit" -> {
+                    case "edit", "typing" -> {
+                        if (action.equals("typing")) {
+                            if (fields.length != 5) throw new IllegalArgumentException();
+                            edits.apply(
+                                    actor, id, new BotEditService.Edit(Field.TYPING, fields[4]));
+                        }
+                        boolean typing = edits.view(actor, id).showTyping();
                         var rows = new ArrayList<List<InlineButton>>();
                         String prompt =
                                 "Modify @"
@@ -229,6 +239,16 @@ public class MasterBotHandler {
                                 List.of(
                                         button("Display name", "rename", id, page),
                                         button("Welcome message", "welcome", id, page)));
+                        rows.add(
+                                List.of(
+                                        button(
+                                                typing
+                                                        ? "Turn off typing indicator"
+                                                        : "Turn on typing indicator",
+                                                "typing",
+                                                id,
+                                                page,
+                                                typing ? "OFF" : "ON")));
                         rows.add(List.of(button("Manage Features", "features", id, page)));
                         rows.addAll(navigation(id, page).rows());
                         send(master, actor, prompt, new InlineKeyboard(rows));
@@ -245,24 +265,25 @@ public class MasterBotHandler {
                                 "@" + bot.getUsername() + "\n" + prompt,
                                 navigation(id, page));
                     }
-                    case "features", "enable", "disable" -> {
-                        if (!action.equals("features")) {
-                            if (fields.length != 5) throw new IllegalArgumentException();
-                            String code =
-                                    catalog.findById(Long.valueOf(fields[4]))
-                                            .orElseThrow(SecurityException::new)
-                                            .getFeatureCode();
-                            edits.apply(
+                    case "features",
+                            "category",
+                            "search",
+                            "detail",
+                            "enable",
+                            "disable",
+                            "show",
+                            "hide",
+                            "copy",
+                            "from",
+                            "apply" ->
+                            manageFeatures(
+                                    master,
                                     actor,
-                                    id,
-                                    new BotEditService.Edit(
-                                            action.equals("enable")
-                                                    ? BotEditService.Field.ENABLE
-                                                    : BotEditService.Field.DISABLE,
-                                            code));
-                        }
-                        featureMenu(master, actor, bot, page);
-                    }
+                                    bot,
+                                    page,
+                                    action,
+                                    fields.length == 5 ? fields[4] : null,
+                                    data.equals(pending));
                     case "activate", "deactivate", "start", "stop", "restart" -> {
                         if (bot.getStatus() == Status.DISABLED
                                 && (action.equals("start") || action.equals("restart"))) {
@@ -454,37 +475,255 @@ public class MasterBotHandler {
                                         button("Main Menu", "home", 0, 0)))));
     }
 
-    private void featureMenu(BotContext master, long actor, Bot bot, int page) {
+    private void manageFeatures(
+            BotContext master,
+            long actor,
+            Bot bot,
+            int page,
+            String action,
+            String payload,
+            boolean confirmed) {
+        long id = bot.getId();
         if (bot.getStatus() != Status.ACTIVE) {
-            send(
-                    master,
-                    actor,
-                    "Start the bot before editing features.",
-                    navigation(bot.getId(), page));
+            send(master, actor, "Start the bot before editing features.", navigation(id, page));
             return;
         }
-        var enabled = features.enabled(actor, bot.getId());
-        var rows = new ArrayList<List<InlineButton>>();
-        for (var feature : features.available()) {
-            String code = feature.getFeatureCode();
-            boolean on = enabled.containsKey(code);
+        if (action.equals("features")) {
+            featureMenu(master, actor, bot, page, null);
+            return;
+        }
+        if (payload == null) throw new IllegalArgumentException();
+        if (action.equals("category")) {
+            featureMenu(master, actor, bot, page, Category.valueOf(payload));
+            return;
+        }
+        if (action.equals("copy")) {
+            if (payload.length() > 8) throw new IllegalArgumentException();
+            copySources(master, actor, bot, page, Integer.parseInt(payload));
+            return;
+        }
+        if (action.equals("search")) {
+            edits.apply(actor, id, new BotEditService.Edit(Field.SEARCH_DEFAULT, payload));
+            var entry =
+                    features.catalog(actor, id).stream()
+                            .filter(f -> GroupSearchHandler.CODE.equals(f.metadata().code()))
+                            .findFirst()
+                            .orElseThrow(IllegalArgumentException::new);
+            featureDetails(master, actor, bot, page, entry);
+            return;
+        }
+        long selection = Long.parseLong(payload);
+        switch (action) {
+            case "from" -> {
+                var source = management.owned(actor, selection);
+                if (source.getStatus() != Status.ACTIVE || selection == id)
+                    throw new IllegalArgumentException();
+                var confirm = button("Confirm copy", "apply", id, page, selection);
+                conversations.awaitReply(master.id(), actor, actor, confirm.data());
+                send(
+                        master,
+                        actor,
+                        "Replace all feature assignments and keyboard settings on @"
+                                + bot.getUsername()
+                                + " with those from @"
+                                + source.getUsername()
+                                + "? This includes Group Search defaults when enabled on the source. User data stays unchanged.",
+                        new InlineKeyboard(
+                                List.of(
+                                        List.of(confirm),
+                                        List.of(button("Cancel", "features", id, page)))));
+            }
+            case "apply" -> {
+                if (!confirmed) throw new SecurityException();
+                edits.apply(
+                        actor,
+                        id,
+                        new BotEditService.Edit(Field.COPY_ALL, null, selection, null, true, null));
+                featureMenu(master, actor, bot, page, null);
+            }
+            default -> {
+                var feature =
+                        features.catalog(actor, id).stream()
+                                .filter(f -> f.id() == selection)
+                                .findFirst()
+                                .orElseThrow(IllegalArgumentException::new);
+                if (action.equals("detail")) {
+                    featureDetails(master, actor, bot, page, feature);
+                    return;
+                }
+                var field =
+                        switch (action) {
+                            case "enable" -> Field.ENABLE;
+                            case "disable" -> Field.DISABLE;
+                            case "show" -> Field.SHOW_KEYBOARD;
+                            case "hide" -> Field.HIDE_KEYBOARD;
+                            default -> throw new IllegalArgumentException();
+                        };
+                if (!feature.enabled()
+                        && (field == Field.SHOW_KEYBOARD || field == Field.HIDE_KEYBOARD))
+                    throw new IllegalArgumentException();
+                edits.apply(actor, id, new BotEditService.Edit(field, feature.metadata().code()));
+                featureMenu(master, actor, bot, page, null);
+            }
+        }
+    }
 
+    private void featureMenu(BotContext master, long actor, Bot bot, int page, Category category) {
+        long id = bot.getId();
+        var entries = features.catalog(actor, id);
+        var rows = new ArrayList<List<InlineButton>>();
+        var text = new StringBuilder("Features for @").append(bot.getUsername());
+        if (category == null) {
+            var categories = EnumSet.noneOf(Category.class);
+            for (var entry : entries) categories.add(entry.metadata().category());
+            for (var group : categories)
+                rows.add(List.of(button(group.label(), "category", id, page, group.name())));
+        } else {
+            text.append(" · ").append(category.label());
+            rows.add(List.of(button("All features", "features", id, page)));
+        }
+        text.append("\nSelect a feature name for details and keyboard settings.");
+        for (var entry : entries) {
+            var metadata = entry.metadata();
+            if (category != null && metadata.category() != category) continue;
+            text.append("\n")
+                    .append(metadata.displayName())
+                    .append(" · ")
+                    .append(featureStatus(entry));
             rows.add(
                     List.of(
-                            new InlineButton(
-                                    (on ? "Disable " : "Enable ") + feature.getDisplayName(),
-                                    "m:"
-                                            + (on ? "disable" : "enable")
-                                            + ":"
-                                            + bot.getId()
-                                            + ":"
-                                            + page
-                                            + ":"
-                                            + feature.getId(),
-                                    null)));
+                            button(metadata.displayName(), "detail", id, page, entry.id()),
+                            toggle(entry, id, page)));
         }
-        rows.addAll(navigation(bot.getId(), page).rows());
-        send(master, actor, "Features for @" + bot.getUsername(), new InlineKeyboard(rows));
+        rows.add(List.of(button("Copy features from another bot", "copy", id, page, 0)));
+        rows.addAll(navigation(id, page).rows());
+        send(master, actor, text.toString(), new InlineKeyboard(rows));
+    }
+
+    private String featureStatus(CatalogEntry entry) {
+        return (entry.enabled() ? "Enabled" : "Disabled")
+                + " · "
+                + (entry.available() ? "Available" : "Temporarily unavailable");
+    }
+
+    private InlineButton toggle(CatalogEntry entry, long id, int page) {
+        return button(
+                (entry.enabled() ? "Disable " : "Enable ") + entry.metadata().displayName(),
+                entry.enabled() ? "disable" : "enable",
+                id,
+                page,
+                entry.id());
+    }
+
+    private void featureDetails(
+            BotContext master, long actor, Bot bot, int page, CatalogEntry entry) {
+        long id = bot.getId();
+        var metadata = entry.metadata();
+        String text =
+                metadata.displayName()
+                        + " · "
+                        + metadata.category().label()
+                        + " · @"
+                        + bot.getUsername()
+                        + "\n"
+                        + metadata.description()
+                        + "\n"
+                        + featureStatus(entry);
+        if (!metadata.requiredCapabilities().isEmpty())
+            text +=
+                    "\nRequires "
+                            + String.join(
+                                    ", ",
+                                    metadata.requiredCapabilities().stream()
+                                            .map(c -> c.name())
+                                            .toList());
+        var rows = new ArrayList<List<InlineButton>>();
+        rows.add(List.of(toggle(entry, id, page)));
+        if (entry.enabled()) {
+            text += entry.showKeyboard() ? "\nReply keyboard shown" : "\nReply keyboard hidden";
+            rows.add(
+                    List.of(
+                            button(
+                                    entry.showKeyboard() ? "Hide keyboard" : "Show keyboard",
+                                    entry.showKeyboard() ? "hide" : "show",
+                                    id,
+                                    page,
+                                    entry.id())));
+            if (GroupSearchHandler.CODE.equals(metadata.code())) {
+                var defaults = features.searchDefaults(actor, id);
+                text +=
+                        "\nChoose defaults for new searches. A check mark shows the current choice.";
+                var types = new ArrayList<InlineButton>();
+                for (var scope : Scope.values())
+                    types.add(
+                            button(
+                                    (scope == defaults.defaultScope() ? "✓ " : "") + scope.name(),
+                                    "search",
+                                    id,
+                                    page,
+                                    scope.name()));
+                rows.add(types);
+                var sizes = new ArrayList<InlineButton>();
+                for (int size : GroupSearchSettings.PAGE_SIZES)
+                    sizes.add(
+                            button(
+                                    (size == defaults.pageSize() ? "✓ " : "") + size + " per page",
+                                    "search",
+                                    id,
+                                    page,
+                                    size));
+                rows.add(sizes);
+                rows.add(
+                        List.of(
+                                button(
+                                        (defaults.hideFlagged() ? "✓ " : "") + "Hide scam/fake",
+                                        "search",
+                                        id,
+                                        page,
+                                        "HIDE"),
+                                button(
+                                        (defaults.hideFlagged() ? "" : "✓ ") + "Show scam/fake",
+                                        "search",
+                                        id,
+                                        page,
+                                        "SHOW")));
+                rows.add(List.of(button("Reset search defaults", "search", id, page, "RESET")));
+            }
+        }
+        rows.add(List.of(button("Back", "features", id, page)));
+        send(master, actor, text, new InlineKeyboard(rows));
+    }
+
+    private void copySources(BotContext master, long actor, Bot target, int page, int sourcePage) {
+        long id = target.getId();
+        var sources = bots.managed(actor, true, PageRequest.of(sourcePage, 5));
+        var rows = new ArrayList<List<InlineButton>>();
+        for (var source : sources) {
+            if (source.getId() != id)
+                rows.add(
+                        List.of(
+                                button(
+                                        "@" + source.getUsername(),
+                                        "from",
+                                        id,
+                                        page,
+                                        source.getId())));
+        }
+        var pages = new ArrayList<InlineButton>();
+        if (sourcePage > 0) pages.add(button("Previous", "copy", id, page, sourcePage - 1));
+        if (sources.hasNext()) pages.add(button("Next", "copy", id, page, sourcePage + 1));
+        if (!pages.isEmpty()) rows.add(pages);
+        String text =
+                rows.isEmpty()
+                        ? "No other active bots to copy from."
+                        : "Choose an active bot to copy features to @" + target.getUsername();
+        rows.add(List.of(button("Back", "features", id, page)));
+        send(master, actor, text, new InlineKeyboard(rows));
+    }
+
+    private InlineButton button(String text, String action, long id, int page, Object selection) {
+        return new InlineButton(
+                text, "m:" + action + ":" + id + ":" + page + ":" + selection, null);
     }
 
     private InlineButton button(String text, String action, long id, int page) {

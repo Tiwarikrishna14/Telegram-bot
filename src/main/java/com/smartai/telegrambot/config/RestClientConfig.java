@@ -11,10 +11,17 @@ import org.springframework.web.client.RestClient;
 public class RestClientConfig {
     @Bean
     RestClient telegramRestClient() {
-        var f =
-                new JdkClientHttpRequestFactory(
-                        HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
-        f.setReadTimeout(Duration.ofSeconds(65));
-        return RestClient.builder().requestFactory(f).build();
+        var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        var requests = new JdkClientHttpRequestFactory(http);
+        requests.setReadTimeout(Duration.ofSeconds(65));
+        // A best-effort typing action must not wait for the long polling timeout.
+        var actions = new JdkClientHttpRequestFactory(http);
+        actions.setReadTimeout(Duration.ofSeconds(1));
+        return RestClient.builder()
+                .requestFactory(
+                        (uri, method) ->
+                                (uri.getPath().endsWith("/sendChatAction") ? actions : requests)
+                                        .createRequest(uri, method))
+                .build();
     }
 }

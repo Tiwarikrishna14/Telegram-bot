@@ -28,6 +28,15 @@ public class ConversationService {
         users.register(owner.botId(), owner.telegramUserId());
     }
 
+    public void cancelPendingActionIfPresent(BotUserId owner) {
+        users.lock(owner)
+                .ifPresent(
+                        user -> {
+                            if (user.getActiveConversationId() != null)
+                                owned(owner, user.getActiveConversationId()).setPendingAction(null);
+                        });
+    }
+
     private BotUser lock(BotUserId owner) {
         return users.lock(owner).orElseThrow(SecurityException::new);
     }
@@ -60,15 +69,6 @@ public class ConversationService {
         leave(user);
         user.setActiveConversationId(id);
         chat.setPendingAction(null);
-    }
-
-    public void selectFeature(BotUserId owner, String code) {
-        var user = lock(owner);
-        if (user.getActiveConversationId() != null) {
-            var chat = owned(owner, user.getActiveConversationId());
-            chat.setPendingAction(null);
-            chat.setSelectedFeature(code);
-        }
     }
 
     public boolean language(BotUserId owner, String language) {

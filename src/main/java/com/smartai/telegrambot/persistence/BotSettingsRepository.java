@@ -8,5 +8,7 @@ public interface BotSettingsRepository extends Repository<BotSettings, Long> {
 
     Optional<BotSettings> findById(Long id);
 
+    boolean existsByBotIdAndShowTypingTrue(long botId);
+
     void deleteById(Long botId);
 }

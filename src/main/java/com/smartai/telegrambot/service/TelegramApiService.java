@@ -84,6 +84,7 @@ public class TelegramApiService {
                     // message.
                     if (attempt >= 3
                             || !failure.transientFailure()
+                            || method.equals("sendChatAction")
                             || method.equals("getUpdates")
                             || (method.equals("sendMessage") && !throttled)
                             || (throttled && seconds > 3)) throw failure;
